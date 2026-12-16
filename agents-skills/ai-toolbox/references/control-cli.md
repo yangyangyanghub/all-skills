@@ -1,0 +1,550 @@
+# `aitoolbox` 与本地控制面速查
+
+`aitoolbox` 是 AI Toolbox 随应用提供的轻量命令行客户端。它只与本机 `127.0.0.1` 上的控制面通信，令牌从发现文件读取，不会打印到终端，也不需要手工复制。
+
+## 1. 启动前检查
+
+```bash
+aitoolbox status --json
+```
+
+- 成功：返回 `enabled`、`running`、`url`、`discoveryFile`、`approvalMode` 等字段。
+- 退出码 `3`：应用没启动、控制面被关闭、发现文件缺失或令牌失效。先让用户在「设置 → Agent 集成（本地控制）」中启用服务。
+- 发现文件默认是 `~/.ai-toolbox/control.json`，可用 `AI_TOOLBOX_CONTROL_FILE` 或 `--control-file` 覆盖。
+- **不要 `cat` 发现文件，也不要在命令、日志或提交里输出 `token`。** 正常情况只通过 `aitoolbox` 间接使用；仅在本机没有 `aitoolbox` 时按 §1.1 的受限降级处理。
+
+全局参数：
+
+```bash
+aitoolbox [--json] [--timeout 120] [--control-file PATH] <command>
+```
+
+`--json` 输出机器可读结果；写操作默认等待桌面授权。`--timeout` 必须大于设置页的 `approvalTimeoutSecs`（默认 60 秒），否则本地 socket 会先超时、CLI 看不到真实的授权结果。120 秒是默认值；把 `--timeout` 调小不会缩短桌面弹窗，只会让 CLI 提前放弃。
+
+### 1.1 `aitoolbox` 不在 PATH 时
+
+`command not found` 只说明命令不在 PATH 中，不代表控制面没启动；不要先让用户重装应用。
+
+1. 先按常见落点用绝对路径调用：
+   - Windows：`%LOCALAPPDATA%\AI Toolbox\bin\aitoolbox.exe`；或桌面端安装目录同级的 `aitoolbox.exe`。
+   - macOS：`~/.local/bin/aitoolbox`；或 `/Applications/AI Toolbox.app/Contents/MacOS/aitoolbox`。
+   - Linux：`~/.local/bin/aitoolbox`；或 `/usr/bin/aitoolbox`。
+   - 本地开发仓：`cli/target/release/aitoolbox`、`cli/target/debug/aitoolbox`（Windows 带 `.exe`）。
+
+   找到后先跑 `<绝对路径> status --json` 验证，后续命令沿用同一路径。
+2. 只是 PATH 未刷新：请用户在「设置 → Agent 集成（本地控制）」点一次「安装 aitoolbox 到 PATH」，然后重开终端。安装过一次后，桌面端升级启动时会自动同步已安装的 `aitoolbox`，不需要重复安装。`unknown subcommand` / 参数与本文不一致说明装的是旧二进制，重新安装或使用升级后自动同步的版本。
+3. 本机确实找不到任何 `aitoolbox` 二进制时，才用受限降级直连控制面：
+   - 仅在内存中读取发现文件（默认 `~/.ai-toolbox/control.json`，可用 `AI_TOOLBOX_CONTROL_FILE` 覆盖）的 `url` 与 `token`；文件里**没有**独立的 `port` 字段，端口从 `url`（`http://127.0.0.1:<port>`）解析。
+   - 请求 `http://127.0.0.1:<port>/v1/...`，带 `Authorization: Bearer <token>`；不要带 `Origin`，`Host` 必须是 `127.0.0.1:<port>` 或 `localhost:<port>`。请求体是 JSON（没有 body 的 GET 可省略）。
+   - **严禁打印、回显、写日志或提交 token 明文**；不要把 token 放进 URL、argv、环境变量示例或脚本，用一次性脚本从文件读取并只放入请求头。
+   - 该方式只用于临时排障；长期使用仍应安装 `aitoolbox`。
+
+## 2. 命令树
+
+### 2.1 状态与能力
+
+```bash
+aitoolbox status
+aitoolbox cli list
+aitoolbox cli paths --cli codex
+```
+
+`cli list` 返回 16 个内置 `cliKey`（动态插件 Agent 另由 `aitoolbox plugin` 管理） 及其能力：`providerCrud`、`modelCrud`、`config`、`configReadOnly`、`prompts`、`apply`、`test`、`paths`。完整矩阵见 §3；调用前先核对，不要假设所有 CLI 都支持全部端点。
+
+### 2.2 插件
+
+```bash
+aitoolbox plugin list
+aitoolbox plugin get <id>
+aitoolbox plugin install <本地目录|npm 包|github:owner/repo>
+aitoolbox plugin reload [id]
+aitoolbox plugin update [id] [--check-only]
+aitoolbox plugin enable <id>
+aitoolbox plugin disable <id>
+aitoolbox plugin reorder <id>...
+aitoolbox plugin remove <id> [--purge-data]
+aitoolbox plugin options <id> [--set '{"key":"value"}']
+aitoolbox plugin logs [--limit 200]
+aitoolbox plugin clear-logs
+aitoolbox plugin test-runs [--kind plugin-provider|custom-channel] [--target <id-or-name>] [--model <id>] [--failed] [--limit 50]
+aitoolbox plugin middleware
+aitoolbox plugin providers
+aitoolbox plugin provider-options <provider> [--set '{"key":"value"}']
+aitoolbox plugin provider-auto-checkin <provider> --enabled true|false
+aitoolbox plugin refresh-models
+aitoolbox plugin accounts
+aitoolbox plugin account-check <provider> [--account <id>] [--proxy <url>]
+aitoolbox plugin account-usage <provider> [--account <id>] [--proxy <url>]
+aitoolbox plugin account-checkin <provider> [--account <id>] [--proxy <url>]
+aitoolbox plugin link-cli <provider> --json-body <path|->
+aitoolbox plugin settings [--bun-path <PATH> | --clear-bun-path] [--npm-registry <URL>] [--china-mirror true|false] [--follow-app-proxy true|false] [--auto-update true|false] [--auto-update-interval <HOURS>] [--json-body <path|->]
+aitoolbox plugin bun-status
+aitoolbox plugin bun-ensure
+aitoolbox plugin bun-probe <path>
+aitoolbox plugin host-status
+aitoolbox plugin host-restart
+aitoolbox plugin pages
+aitoolbox plugin tools
+aitoolbox plugin sync-tools-mcp
+aitoolbox plugin actions
+aitoolbox plugin panels
+aitoolbox plugin hooks
+```
+
+- `plugin settings` 不带修改参数时是 GET，返回 `bunManualPath` / `npmRegistry` / `followAppProxy` / `providerAutoCheckin` / `autoUpdateEnabled` / `autoUpdateIntervalHours` / `lastAutoUpdateCheckAt`；带任一参数或 `--json-body` 时是 PUT，只更新传入字段（未传字段保留）。`--china-mirror true|false` 映射到 `https://registry.npmmirror.com` / `https://registry.npmjs.org`；`--clear-bun-path` 把 `bunManualPath` 置空，恢复自动探测。`lastAutoUpdateCheckAt` 由后端维护，`--json-body` 传入也不会覆盖；`autoUpdateIntervalHours` 由后端 clamp 到 1–720。
+- `plugin reorder <id>...`（L1）按给定顺序持久化插件 `sortOrder`，同时决定网关中间件 `onRequest → onProvider → onEvent → onResponse` 的执行顺序，并立即重载运行时。至少给一个 id；重复 id、未安装 id 由后端忽略，未列出的已安装插件按原顺序排在后面。人类可读输出按新顺序打印 `#1`、`#2`…；`--json` 原样返回重排后的已安装插件记录数组。
+- `plugin update` 不带 `--check-only` 时会实际下载并安装新版本（L2；本地/锁定版本/local/GitHub 的规则见下）。`--check-only` 只查询，不写 `lastAutoUpdateCheckAt`，不下载、不启动 Bun。全量 npm 检查包含已停用插件，更新后仍保持停用；`spec` / `options` / `enabled` / `installedAt` / `marketId` 会保留。GitHub check-only 无法比较版本，返回 `skipped` 并提示执行单插件更新；单插件 apply 会用原 spec 重装。单插件 apply 的本地 socket 至少 600s，全部 apply 至少 1800s。
+- `plugin test-runs`（L0）读取渠道/账号模型连通性测试的 JSONL 留痕，默认按时间倒序返回 50 条，`--limit` 上限 1000。筛选：`--kind` 区分 `plugin-provider` / `custom-channel`，`--target` 匹配渠道/Provider 的 id 或显示名（大小写不敏感），`--model` 匹配公开或上游模型 id，`--failed` 只看失败。返回项含 `at` / `kind` / `targetId` / `targetName` / `pluginSpec` / `modelId` / `upstreamModelId` / `accountKey` / `keyHint` / `success` / `statusCode` / `latencyMs` / `error`，以及脱敏后的 `request`（method/url/headers/body）与 `response`（statusCode/headers/body）。`accountKey` 是选中的插件账号标识（不是凭据），`keyHint` 是自定义渠道 Key 的掩码提示。日志位于 `<data-dir>/plugins/test-runs/YYYY-MM-DD.jsonl`，保留 7 个自然日；凭据头与 URL 里的 `key`/`token` 已替换为 `***`，正文经脱敏并按 32 KiB 截断。
+- `plugin provider-options` 不传 `--set` 时读取，传 `--set` 时整对象替换该渠道的选项（与 `plugin options` 相同语义）。
+- `plugin provider-auto-checkin` 只切换渠道级每日自动签到开关；账号级旧标记的兼容合并由后端处理。
+- `plugin bun-status` / `plugin bun-probe <path>` 只读：分别查看当前 Bun 运行时来源与探测任意可执行文件；`plugin bun-ensure` 会下载/校验托管 Bun（L1，需要授权）。
+- `plugin host-status` 查看 Bun 宿主进程；`plugin host-restart` 是 L1 可逆写操作，会中断进行中的插件请求。
+- `plugin pages` 返回已启用插件的自定义页面清单（`pluginId`、`pageId`、`title`、`entryFile` 等），不签发页面 token。
+- `plugin tools` 返回已启用 Provider 插件通过 `tool` 钩子导出的工具清单，以及本机网关的 Streamable HTTP MCP 端点：`endpointUrl`（`/mcp/plugins`）、`aliasUrl`（`/mcp/magpie/tools`）、`gatewayRunning`、`mcpServerId` 和 `tools[]`（含 `mcpName`、`toolName`、`inputSchema`）。没有启用的 Provider 插件时返回空表且不会拉起 Bun。
+- `plugin sync-tools-mcp`（L1）在中央 MCP 管理里创建或刷新 HTTP server `ai-toolbox-plugins`，指向当前网关端口并触发 MCP 同步，返回 `{ "mcpServerId": "..." }`。网关端口变化后重新执行即可刷新。
+- `plugin actions` / `plugin panels` 分别返回已启用插件声明的 `magpie.actions` 菜单动作与 `magpie.panels` 内嵌面板注册表；只返回启用插件，不返回 token。
+- `plugin hooks` 返回异步 `magpie.hooks` 的诊断（`calls`、`failures`、`avgMillis`、`lastOutcome`、`lastBytes`）。Bun 宿主未运行时直接返回空表，不会为了诊断拉起进程。
+
+`link-cli` 的 JSON 与桌面「添加到 CLI」弹窗一致。`pluginSpec`、`providerId`、`cliKey` 必填，`displayName` 建议填写；URL 路径里的 provider 必须与 body 的 `providerId` 一致，否则 400：
+
+```json
+{
+  "cliKey": "codex",
+  "pluginSpec": "@acme/ai-plugin",
+  "providerId": "demo",
+  "displayName": "Demo",
+  "accountStrategy": "auto_rotate",
+  "modelIds": []
+}
+```
+
+- `pluginSpec` 用 `aitoolbox plugin providers --json` 里该 Provider 对应的插件 spec/id，空字符串会被拒绝。
+- 内置模型路由：`providerId` 为 `model-router`、`pluginSpec` 为 `builtin:model-router`。添加前先在 `aitoolbox route` 里至少启用一个带 target 的路由，否则会报错。
+- 自定义渠道：`providerId` 为渠道 id（`custom-...`）、`pluginSpec` 为 `builtin:custom-channel`。渠道必须已启用且至少配置一个模型，否则会报错；不需要安装任何插件包。
+- `modelIds` 为空表示插件 Provider 暴露的全部模型；`accountStrategy` 可选 `single` / `auto_rotate`，需要固定账号时再给 `accountKey`。
+- 不确定 Provider 元数据时先 `aitoolbox plugin providers --json` 查看 `models`、`defaultModel`，不要猜 id。
+
+### 2.3 供应商（渠道）
+
+```bash
+aitoolbox provider list --cli <cliKey>
+aitoolbox provider get --cli <cliKey> --id <providerId>
+aitoolbox provider create --cli <cliKey> --name "Demo" --base-url https://api.example.com/v1 --model demo-model --api-key-env DEMO_KEY
+aitoolbox provider update --cli <cliKey> --id <providerId> --name "Renamed" --base-url https://new.example.com/v1
+aitoolbox provider delete --cli <cliKey> --id <providerId>
+aitoolbox provider apply --cli <cliKey> --id <providerId> [--model <modelId>]
+aitoolbox provider test --cli <cliKey> --id <providerId> [--model <modelId>] [--prompt "say hi"]
+aitoolbox provider fetch-models --cli <cliKey> --id <providerId>
+```
+
+- **API Key 只走 `--api-key-env <ENV>` 或 `--api-key-stdin`**，不要写在 argv 里；也不要让 Agent 把 Key 写进日志。
+- 复杂原生结构用 `--json-body <path|->`，例如 OpenCode 的 `provider` 对象、OpenClaw 的 `models.providers` 对象。`--name/--base-url/--model/--api-key-*` 会覆盖 JSON 中的同名顶层字段。
+- `--base-url/--model/--api-key-*` 会被翻译成各 CLI 自己的 `settingsConfig` 结构（Claude 的 `env`、Codex 的 `auth` + TOML、ZCode 的 `config.api`/`config.access`、Grok/Kimi 的 `modelCatalog` 等）。Grok、Kimi、ZCode 的自定义渠道请同时给 `--model`，否则可能没有可应用/可切换的模型目录；需要完全控制时用 `--json-body`。
+- `PATCH` 语义：不传 `apiKey` 时保留原 Key；GET 返回里的 `***` 是掩码，原样回传也不会覆盖真实 Key。`create` / `update` / `canonical` 字段若整值是 `***` 会被 400 拒绝，不要用 GET 结果直接拼新 Provider。
+- Antigravity 仅支持 Google OAuth，对它的渠道 CRUD 会返回 `unsupported`（400），不是只读策略。
+- **网关接管中的 CLI 不要绕过 `apply`**：`claudecode`、`claudedesktop`、`codex`、`grok`、`kimi`、`geminicli` 正在被网关接管时，`provider create/update/apply`、模型增删/默认模型、`config set` 都会由后端先恢复直连、写入、再按原 single/failover/aggregate 清单重新接管。不要先手工 `gateway restore` 再写；那样会丢掉 aggregate 的站点选择、别名和 `[agents]` 默认值。只想换主 Provider 时用 `provider apply` 或 `gateway switch`，不要重建接管。
+- 插件 Provider（`meta.pluginProvider` 或 URL 含 `/plugin/<id>` 路由）同样视为网关接管型：`provider apply` 会走网关 Provider 路径，`provider test` / `fetch-models` 使用原始插件凭据。`customUrl` 指向其他 origin 时不会带上本机凭据，会直接 400。
+- `provider test` 是“测试”：上游连不通时仍返回 200，结果里每个模型带 `status: "error"` 与 `errorMessage`，不要把它当成命令失败；`fetch-models` 拉取失败才返回错误体（退出码 5）。
+
+### 2.4 模型
+
+```bash
+aitoolbox model list --cli <cliKey> --provider <providerId>
+aitoolbox model add --cli <cliKey> --provider <providerId> --id <modelId> [--name "Display"]
+aitoolbox model delete --cli <cliKey> --provider <providerId> --id <modelId>
+aitoolbox model default --cli <cliKey> --provider <providerId> --id <modelId>
+```
+
+- `model add --name` 会写入该 CLI 的显示名（Codex/Grok/Kimi/ZCode 的 `displayName`、OpenCode/OpenClaw/运行时/OMO 的 `name`）。
+- 删除当前默认模型时，后端把默认切到剩余的第一个模型；没有剩余模型时清空默认字段（Kimi/Grok/Codex/ZCode/OpenCode/OpenClaw）。不会留下指向已删除模型的悬空默认。
+
+### 2.5 全局配置文件
+
+```bash
+aitoolbox config get --cli <cliKey> [--scope common|cli|omo|settings]
+aitoolbox config set --cli <cliKey> --file <path|-> [--mode patch|replace] [--root-dir <path>] [--clear-root-dir]
+aitoolbox config extract --cli <cliKey> [--scope ...]
+```
+
+返回结构：
+
+```json
+{
+  "cli": "codex",
+  "scope": "default",
+  "kind": "common",
+  "format": "toml",
+  "readOnly": false,
+  "config": "model = \"gpt-5\"\n",
+  "rootDir": null,
+  "updatedAt": "..."
+}
+```
+
+`format × mode` 矩阵：
+
+| `format` | CLI | `config` 入参 | `mode=patch` | `mode=replace` |
+| --- | --- | --- | --- | --- |
+| `json` | `claudecode`、`claudedesktop`、`geminicli`、`opencode`、`openclaw`、`pi`、`workbuddy`、`codebuddy` | 对象或 JSON 字符串 | 递归合并；`***`/`null` 保留旧密钥 | 整份替换；`***` 从旧树回填 |
+| `jsonc` | `omo_native` | 对象或 JSONC 字符串 | 递归合并（JSONC 注释不保留） | 整份替换；`***` 从旧树回填 |
+| `toml` | `codex`、`grok`、`kimi`、`zcode` | 对象或 TOML 字符串 | 递归合并，保留未知字段/注释 | 整份替换 |
+| `yaml` | `oh_my_pi`、`hermes`、`dsh` | 对象或 YAML 字符串 | 递归合并 Mapping | 整份替换 |
+
+- TOML/YAML 的入参（对象或原文）含字面量 `***` 会 400；保持旧密钥的正确做法是**省略该键**，不是回传掩码。
+- `scope` 不是统一语义词：ZCode 用 `scope=cli` 读写 CLI 自有配置、默认 `common`；OMO Native 用 `scope=omo` 读写 `shared_base`、默认 `settings`；其余 CLI 忽略 `scope`。`config get` 会返回实际 `configPath`，OpenCode/OpenClaw 读写的就是磁盘上的真实配置。
+- **ZCode 两个 scope 的格式不同**：默认 `common` 是 TOML；`scope=cli` 读的是产品自有的 `cli/config.json`，返回 `format: "json"`，写入也要传 JSON（对象或 JSON 字符串）。
+- **运行时 CLI 的 `other_settings` 是“受管视图”**：`pi` / `oh_my_pi` / `hermes` / `dsh` / `omo_native` 的 `config get` 返回可编辑的受管块；`mode=replace` 只替换提交的键，文件里未出现在该视图中的顶层键/注释会保留（避免误删用户数据）。要删除某个键，请用 `mode=patch` 提交该键的新值或使用对应 CLI 原生设置页。
+- **dsh 0.1.7+** 把配置迁到 `profiles/<profile>/cordis.patch.yml`，AI Toolbox 不再改写其中的其它配置块；此时 `config set --cli dsh` 返回 `unsupported` 400（`config get` 仍可读）。provider/model 命令不受影响。
+- `readOnly: true`（CodeBuddy）写入返回 `read_only` 403；WorkBuddy 能力是 `config=false`，`config get`/`set` 返回 `unsupported`，它的 `models.json` 通过 `provider`/`model` 命令维护。
+- `config extract` 只有 `claudecode`、`codex`、`grok`、`kimi`、`geminicli` 支持从当前文件回读；其他 CLI 返回 405 `method_not_allowed`，不要反复重试。
+
+### 2.6 全局提示词
+
+```bash
+aitoolbox prompt list --cli <cliKey>
+aitoolbox prompt create --cli <cliKey> --name "Reviewer" --content-file ./prompt.md
+aitoolbox prompt update --cli <cliKey> --id <promptId> [--name ...] [--content-file ...]
+aitoolbox prompt apply --cli <cliKey> --id <promptId>
+aitoolbox prompt disable --cli <cliKey> [--id <promptId>]
+aitoolbox prompt delete --cli <cliKey> --id <promptId>
+```
+
+- `prompt update` 允许只改 `--name` 或只改 `--content-file`；两者必须至少给一个。只改一项时不会覆盖另一项。
+- `prompt disable` 不传 `--id` 时自动查找当前 `isApplied=true` 的方案。
+- OpenClaw 和 WorkBuddy 不支持提示词方案，返回 `unsupported`。
+
+### 2.7 网关
+
+```bash
+aitoolbox gateway status
+aitoolbox gateway start
+aitoolbox gateway stop
+aitoolbox gateway restart
+aitoolbox gateway logs [--page 0] [--limit 20] [--only-failed] [--cli <cliKey>]
+aitoolbox gateway health
+aitoolbox gateway reset-health
+aitoolbox gateway clis
+aitoolbox gateway engage --cli <cliKey> --mode single --provider <providerId>
+aitoolbox gateway engage --cli <cliKey> --mode failover
+aitoolbox gateway engage --cli <cliKey> --mode aggregate --provider <id1> --provider <id2> [--separator "|"]
+aitoolbox gateway switch --cli <cliKey> --provider <providerId>
+aitoolbox gateway restore --cli <cliKey>
+aitoolbox gateway settings [--json-body <path|->]
+```
+
+- `gateway clis` 返回每个可接管 CLI 的 `mode`、`primaryProviderId`、`aggregate` 与运行状态；先看它再决定 `engage` 还是 `switch`。
+- `gateway switch` 只切换已被接管的 CLI 的主 Provider，保留 single/failover/aggregate 其余配置（aggregate 的站点选择、别名、`[agents]` 默认值不变）。未接管时用 `provider apply`，不要用 `switch`。
+- `gateway stop` 在仍有 CLI 被接管时会被后端拒绝；先 `restore` 再停。
+- `gateway settings` 不带 `--json-body` 时是 GET，返回完整 `ProxyGatewaySettings`（字段名 snake_case）。带 `--json-body` 时是 PUT 局部更新（L1）：只覆盖提交的顶层字段，嵌套对象递归合并、数组整体替换；未知顶层字段、类型不符或空对象返回 400。**只校验顶层字段名**：嵌套对象里的拼写错误按 serde 语义被忽略，不会返回 400，写完请 GET 核对。网关运行中修改会立即作用到运行时；运行中后端还会把 `enabled_on_startup` 强制为 `true`（这是自动恢复标记），提交 `false` 不会生效。
+- `GET`/`PUT /v1/gateway/settings` 只接受精确路径，`/v1/gateway/settings/extra` 返回 404。
+- `engage` / `switch` / `restore` / `start` / `stop` 都是 L2 高风险操作，默认每次都要桌面确认。停止控制面或切到 `read_only` 时，所有等待中的授权会立即过期，CLI 得到退出码 4。
+
+### 2.8 模型路由（`route`）
+
+内置 `model-router` 把公开模型 id 映射到一组渠道 target（自定义渠道或插件渠道），支持优先级、权重、粘性会话、自适应/加权轮询/故障切换。路由记录存 SQLite，不需要安装插件包。
+
+```bash
+aitoolbox route list
+aitoolbox route get <id|modelId>
+aitoolbox route create --model-id <modelId> [--display-name <name>] [--developer <vendor>] [--model-type chat|embedding|rerank|image] [--remark <text>] [--strategy default|adaptive|weighted_round_robin|failover] [--sticky-mode default|disabled|prefer_previous_channel] [--enabled true|false] [--json-body <path|->]
+aitoolbox route update <id> [--model-id <modelId>] [--display-name <name>] [--developer <vendor>] [--model-type <type>] [--remark <text>] [--strategy <STRATEGY>] [--sticky-mode <MODE>] [--enabled true|false] [--json-body <path|->]
+aitoolbox route enable <id>
+aitoolbox route disable <id>
+aitoolbox route delete <id>
+aitoolbox route import --json-body <path|-> [--merge-existing]
+aitoolbox route set-when <id> --target <targetId> [--enabled true|false] [--logic and|or] [--cond <field>:<op>:<value>]... [--clear] [--json-body <path|->]
+aitoolbox route settings [--strategy <STRATEGY>] [--sticky-mode <MODE>] [--sticky-ttl <SECS>] [--json-body <path|->]
+```
+
+- `route list` / `route get` 是 L0 只读。`get` 先按记录 id 查，未命中再按公开 `modelId` 查。
+- `route create`（L1）必须提供 `--model-id` 或 `--json-body` 里的 `modelId`；body 不接受 `id`（更新用 `route update`）。`--json-body` 里的 target 数组字段为 `targets`（`providerId` / `targetModel` / `priority` / `weight` / `enabled` / `pluginSpec` / `when`）；`when` 的结构见下，含 `***` 会在授权前被 400 拒绝。
+- `route update`（L1）是局部更新：省略的 `modelId`、targets、策略与开关都保留原值；body 里的 `id`（若给）必须与路径一致。**但 `targets` 一旦提交就是整数组替换**：未出现在数组中的 target 会被删除，数组里某条 target 省略 `when` 会清空它已有的条件门（不会保留原值）。只想改单条 target 的条件时优先用 `route set-when`；需要回传整个 `targets` 时，先 `route get` 并完整保留每条 target 的 `when`。`targets[].when` 与 create 使用同一结构与掩码规则。
+- `route enable` / `route disable` 是 L1 可逆写；`route delete` 是 L2 高风险删除。
+- `route import`（L1）的 `--json-body` 可以是 JSON 数组（自动包成 `{ "items": [...], "mergeExisting": <flag> }`）或含 `items` 的对象；`--merge-existing` 只把对象里的 `mergeExisting` 强制设为 `true`。重复的 `modelId` 默认跳过，合并模式下只补新增的 `(providerId, targetModel)`。
+- `route set-when`（L1，`plugin.model_route.set_target_when`）替换单个 target 的 `targets[].when` 条件门。`--clear` 发送 `{ "when": null }`；`--json-body` 接受完整 `{ "when": ... }` 包装或裸 `when` 对象（`--enabled` 可覆写 `when.enabled`）；`--cond` 可重复，按 `<field>:<op>:<value>` 拼成 `logic` 分组，字段名 trim 后小写，`prompt_tokens` 解析为整数、`stream` / `has_image` / `has_video` / `has_document` / `has_audio` 解析为布尔，其余字段保留原字符串。三者必须至少给一个。路由或 target 不存在返回 404；非法条件在授权前返回 400。
+- `targets[].when` 结构（`enabled` 为 false 时运行期总是放行；enabled 为 true 时必须至少有 1 个叶子条件，嵌套最多 4 层）：
+
+  ```json
+  {
+    "when": {
+      "enabled": true,
+      "condition": {
+        "type": "group",
+        "logic": "and",
+        "conditions": [
+          {"type": "condition", "field": "prompt_tokens", "operator": "lt", "value": 4000},
+          {"type": "condition", "field": "request_header.User-Agent", "operator": "contains", "value": "claude"}
+        ]
+      }
+    }
+  }
+  ```
+
+- 10 个条件字段与规范操作符：
+  - `prompt_tokens`：`lt` / `lte` / `gt` / `gte` / `eq` / `ne`，非负整数。
+  - `stream`、`has_image`、`has_video`、`has_document`、`has_audio`：`eq` / `ne`，布尔值。
+  - `request_format`：`eq` / `ne`，值为 `openai/chat_completions`、`openai/responses`、`openai/responses_compact`、`anthropic/messages` 或 `gemini/contents`。
+  - `reasoning_effort`：`eq` / `ne`，非空字符串（存储时转小写）。
+  - `daily_time`：`within` / `not_within`，值必须是本地时区的 `HH:mm-HH:mm`；支持跨午夜（如 `22:00-06:00`），起止相同会 400。
+  - `request_header.<Name>`：`eq` / `ne` / `contains` / `not_contains` / `start_with` / `end_with`，值必须是非空字符串；header 名大小写不敏感。
+- 条件里的敏感请求头（`request_header.Authorization`、`request_header.X-Api-Key`、`Cookie` 等由 `is_secret_header_name` 判定）在**所有** model-routes 响应中，其 `value` 一律替换为 `***`；普通头（如 `request_header.User-Agent`）保持明文。写入（create/update/import/set-when）只要 `when` 里出现 `***` 就在授权前直接 400——不能把 GET 的脱敏结果回写，保持原值应省略条件或显式重发。
+- `route settings` 不带任何参数时是 GET，返回 `loadBalancerStrategy` / `stickyMode` / `stickyTtlSecs` / `endpointUrl` / `gatewayRunning`；带 `--strategy`、`--sticky-mode`、`--sticky-ttl` 或 `--json-body` 时是 PUT 局部更新（未提供的字段保留）。`stickyTtlSecs` 必须是正整数，后端会 clamp 到 60–86400。
+- 模型路由不维护独立价格副本：路由的 `modelCard` 只描述模型能力（上下文长度、模态、推理档位等）。查询或修改某模型的实际价格统一走 `aitoolbox pricing`（见 §2.11），不要在 route 记录里塞价格字段。
+- 把模型路由接到 CLI：`aitoolbox plugin link-cli model-router --json-body <path|->`，其中 `providerId` 为 `model-router`、`pluginSpec` 为 `builtin:model-router`。没有已启用且至少有一个启用 target 的路由时，`link-cli` 会报错。
+
+### 2.9 自定义渠道（`channel`）
+
+`custom-<uuid>` / `builtin:custom-channel` 是用户自建的 OpenAI Chat / OpenAI Responses / Anthropic / Gemini 上游，不依赖插件包或 Bun。
+
+```bash
+aitoolbox channel list
+aitoolbox channel get <id>
+aitoolbox channel create --name <name> --protocol openai-chat|openai-responses|anthropic|gemini --base-url <URL> (--api-key-env <ENV> | --api-key-stdin) [--key-strategy <STRATEGY>] [--remark <text>] [--enabled true|false] [--json-body <path|->]
+aitoolbox channel update <id> [--name <name>] [--protocol <PROTOCOL>] [--base-url <URL>] [--key-strategy <STRATEGY>] [--remark <text>] [--enabled true|false] [--api-key-env <ENV> | --api-key-stdin] [--json-body <path|->]
+aitoolbox channel delete <id>
+aitoolbox channel fetch-models <id>
+aitoolbox channel test <id> --model <MODEL_ID> [--api-id <VENDOR_MODEL_ID>]
+```
+
+- `channel list` / `channel get` 是 L0，返回的记录**不含**明文 `apiKeys` / `disabledApiKeys`，只有 `hasApiKey`、`apiKeyPreview`、`keyCount`、`apiKeyPreviews`、`disabledKeyCount`、`disabledApiKeyPreviews`、`keyStrategy` 和 `referencedRouteCount`。`headerOverrides` 中 `set` 了鉴权头（`Authorization`、`X-Api-Key`、`Cookie` 等）的 `value` 一律显示为 `***`。
+- **API Key 只走 `--api-key-env` 或 `--api-key-stdin`**，或放在 `--json-body` 里；不要写进 argv。创建时也可以在 JSON 里给 `apiKeys` 字符串数组，后端会 trim、去空后用换行拼成初始 Key 列表。`--name/--protocol/--base-url/...` 覆盖 `--json-body` 的同名字段。
+- `channel create` / `channel update` 是 L1。更新是局部合并，省略 `apiKey` / `apiKeys` 保留已存 Key；`disabledApiKeys` 只能是最终 Key 列表的子集，不能把全部 Key 停用。任何凭据字段或 `headerOverrides[].value` 含 `***` 都会在授权前 400 拒绝——要保持原 Key 就省略字段，不要回传掩码。
+- `channel delete` 是 L2；审批摘要与返回值都会带 `referencedRouteCount`，删除前先确认没有模型路由引用它。
+- `channel fetch-models` / `channel test` 是 L0，只使用**已存储**的 baseUrl 与 Key；请求体里传 `baseUrl` 或 `apiKey` 会 400，防止用本机凭据探测任意地址。`test` 的 `--api-id` 用于公开 id 与厂商 id 不同时指定上游模型。
+- 把自定义渠道接到 CLI：`aitoolbox plugin link-cli <custom-id> --json-body <path|->`，其中 `providerId` 就是渠道 id、`pluginSpec` 为 `builtin:custom-channel`。渠道必须启用且至少配置一个模型。
+
+### 2.10 人设（`persona`）
+
+人设是可编辑的系统提示词。启用后人设引擎会在网关请求发往上游之前改写 system 提示词：`replace` 保留宿主提示词但去掉自我身份行，`strict` 只留人设，`append` 按 `appendPosition` 决定前后，`off` 不生效。人设记录与设置存 SQLite，不需要安装插件包。
+
+```bash
+aitoolbox persona list
+aitoolbox persona get <id>
+aitoolbox persona create --id <ID> --name <NAME> [--description <DESC>] [--harness <A,B>] [--model <A,B>] [--order <N>] (--body <TEXT> | --file <PATH>) [--json-body <path|->]
+aitoolbox persona update <id> [--name <NAME>] [--description <DESC>] [--harness <A,B>] [--model <A,B>] [--order <N>] [--body <TEXT> | --file <PATH>] [--json-body <path|->]
+aitoolbox persona delete <id>
+aitoolbox persona use <id> [--no-enable]
+aitoolbox persona mode replace|strict|append|off
+aitoolbox persona enable
+aitoolbox persona disable
+aitoolbox persona settings [--enabled true|false] [--active <ID>] [--apply-target gateway_only|gateway_and_prompts] [--sync-prompt-clis <A,B>] [--mode replace|strict|append|off] [--append-position prepend|append] [--scope-mode all|include|exclude] [--scope-targets <A,B>] [--skip-subagents true|false] [--show-in-tray true|false] [--github-mirror <URL>] [--json-body <path|->]
+aitoolbox persona import [--kind github|local_dir|agent_purge|markdown] [--source <REPO_OR_URL>] [--dir <PATH>] [--file <PATH>] [--id <ID>] [--name <NAME>] [--mirror <URL>] [--clear-mirror] [--overwrite true|false]
+aitoolbox persona push <id> --cli <CLI_KEY> [--cli <CLI_KEY>...]
+aitoolbox persona targets [--kind gateway|prompt]
+```
+
+- `persona list` / `persona get` / `persona targets` / `persona settings`（不带修改参数）都是 L0 只读。`persona get` 不存在时返回 404 `not_found`。
+- `persona create` / `persona update` 是 L1（`persona.upsert`）。`create` 的 `--body` 与 `--file` 二选一，`body` 也可以放在 `--json-body` 里；`update` 是局部更新，省略的字段保留原值，URL 里的 `<id>` 始终覆盖 body 里的 `id`。`--file -` 与 `--json-body -` 不能同时使用（都读 stdin）。`--harness` / `--model` 用逗号分隔 glob（支持 `*` 与 `?`），省略或空列表表示任意工具/模型；`--order` 设置排序值。
+- 人设正文不能为空；`create` 遇到已存在的 id 返回 409 `conflict`（不会静默覆盖），`update` 才允许覆盖。
+- `persona delete` 是 L2 高风险删除。至少保留一个人设，删除最后一个会报错；删除当前激活人设时后端会自动切回 `neutral`（或第一个剩余人设），清理指向它的 `overrides`，并在 `gateway_and_prompts` 模式下把回落后的人设同步到 CLI 提示词。
+- `persona use <id>` 把 `activePersonaId` 设为该人设并默认打开引擎；`--no-enable` 只切换不打开。`persona mode <mode>` 只改 `defaultMode`；`persona enable` / `persona disable` 只切换引擎开关。
+- `persona settings` 带任一修改参数或 `--json-body` 时是 PUT 局部更新，不带参数时是 GET。`--scope-targets` / `--sync-prompt-clis` 用逗号分隔；`scopeMode` 为 `include` / `exclude` 时只对列表内的网关 target 生效。`--github-mirror ""` 会清空已存镜像，`--sync-prompt-clis ""` 会清空同步列表。
+- 人设生效方式由 `applyTarget` 控制：默认 `gateway_only` 只改写网关流量，**绝不**写入任何 CLI 全局提示词文件；设为 `gateway_and_prompts` 且 `syncPromptClis` 非空后，切换人设或修改当前人设正文会自动把该人设同步写入这些 CLI 的提示词方案（固定名称 `Persona: <name>`）。同步失败只告警，不阻断设置保存。
+- `persona import` 是 L1（`persona.import`）：`--kind` 默认 `github`，从仓库拉取 Markdown（默认仓库 `ZiChuanLan/some-magic`，可用 `--source` / `--mirror` 覆盖）；`local_dir` 读 `--dir`；`agent_purge` 读 `~/.agent-purge/personas`（`AGENT_PURGE_HOME` 可覆盖）；`markdown` 读 `--file`。镜像优先级：非空 `--mirror` > `--source` URL 内嵌镜像 > 已保存的镜像；空字符串视作未指定。`--clear-mirror` 会先清空已保存镜像。默认 `overwrite=true`；返回 `imported` / `skipped` / `errors` / `total`，被跳过的条目不是命令失败。导入覆盖当前激活人设时，会按 `applyTarget` 同步 CLI 提示词。
+- `persona push <id> --cli <key>` 是 L1（`persona.push`）：把正文写入这些 CLI 的提示词方案（固定名称 `Persona: <name>`，已存在则更新并应用）。首次推送且目标 CLI 只有手写的本地提示词时，会先创建一个不应用的 `Original Local Backup` 方案保留原内容。Grok 目标超过 9,600 字符时按 UTF-8 字符边界截断，并在结果的 `message` 中注明。`--cli` 可重复或用逗号分隔；可用 `persona targets --kind prompt` 查看目标及其 `targetFile` / `layer` / `maxChars` / `note` 披露。`persona targets --kind gateway` 返回网关 target（CLI / Agent / 插件渠道 / 已缓存插件 Provider）及 `takenOver`，用于配置 `overrides` 或 `scopeTargets`。
+- `POST /v1/plugins/personas/preview` 是 L0 纯内存计算，桌面页面用它展示改写前后对比；`aitoolbox` 没有对应子命令，需要时按 §5 的端点直接调用。
+
+### 2.11 全局模型定价（`pricing`）
+
+全局 `model_pricing` 表是**全系统唯一的价格事实源**：网关统计、请求记录明细、本地 Session 估算、模型路由，以及 Pi / OMP / OMO Native / OpenClaw 等同步都读取同一份数据。模型路由的 `modelCard` 只描述上下文长度、模态等能力，不保存独立价格副本；查询或修改价格统一用本节的 `pricing` 命令。
+
+```bash
+aitoolbox pricing list [--query <text>]
+aitoolbox pricing resolve <modelId>
+aitoolbox pricing set --model-id <modelId> --input <USD> --output <USD> [--display-name <name>] [--cache-read <USD>] [--cache-write <USD>] [--json-body <path|->]
+aitoolbox pricing delete <modelId>
+aitoolbox pricing sync
+```
+
+- 价格单位是**每百万 token 的美元数**；`--input` / `--output` 必填，`--cache-read` / `--cache-write` 省略时按 `0` 保存。价格可以是 `1.25` 这样的十进制字符串或 JSON 数字；负数、NaN、带指数的字符串等非法值会在授权前返回 400。
+- `pricing list`（L0）返回完整价格表；`--query` 按 `model_id` / `display_name` 做 trim + 大小写不敏感的包含匹配（与桌面定价弹窗一致），价格字段不参与搜索。
+- `pricing resolve <modelId>`（L0）走网关与模型路由共用的解析器：`matchKind=exact` 表示模型 id 精确命中某一行；`fallback` 表示通过命名空间/日期/effort 别名或前缀命中 `matchedModelId`。未命中返回 404 `not_found`。返回 `input` / `output` / `cacheRead` / `cacheWrite` 四个每百万 token 美元价格。
+- `pricing set`（L1，`gateway.pricing.upsert`）按 `model_id` 新增或覆盖一行；`--display-name` 省略或为空时默认使用 `model_id`。`--json-body` 接受 snake_case（`model_id` / `input_cost_per_million` / ...）、camelCase 或短名（`modelId` / `input` / `cacheRead` / `cache_write` 等），显式 flag 覆盖同名字段；未知顶层字段直接 400，不会被静默忽略。
+- `pricing delete <modelId>`（L2，`gateway.pricing.delete`）只删除精确匹配的 `model_id`；不存在时在弹窗前返回 404。删除后所有依赖该行的统计与估算回退到未定价行为。模型 ID 含 `/` 时优先使用 `DELETE /v1/gateway/pricing?model=<id>`（CLI 默认走此形式）；如改用路径形式 `/v1/gateway/pricing/<id>`，必须先将 `/` 编码为 `%2F`。
+- `pricing sync`（L1，`gateway.pricing.sync`）从后端内置的官方价格源（主源 + 镜像回退）**只增量补齐缺失行**，不覆盖用户已修改的价格；返回 `inserted_count`、`source_url` 与 `attempts`。
+
+### 2.12 应用设置与数据脱敏（`settings` / `privacy`）
+
+```bash
+aitoolbox settings [--json-body <path|->]
+aitoolbox privacy settings [--json-body <path|->]
+```
+
+- `settings` 不带参数时是 GET（L0），返回应用设置 `AppSettings`（字段名 snake_case）。响应会把凭据字段遮罩为 `***`：`webdav.password`、`s3.access_key`、`s3.secret_key` 等；`proxy_url`、`webdav.url`、`s3.endpoint_url` 里的 URL userinfo（`scheme://user:pass@host`）也会变成 `scheme://***@host`。
+- `settings --json-body` 是 PUT 局部更新（L1 `settings.update`）：只覆盖提交的顶层字段，嵌套对象递归合并、数组整体替换；`***` 或 secret 字段的 `null` 表示保留原密钥，空字符串表示清空。未知顶层字段、类型错误或空对象返回 400。**只校验顶层字段名**：嵌套对象里的拼写错误按 serde 语义被静默忽略，不会返回 400，写完请 GET 核对。写操作在桌面授权通过后才重新读取最新设置并合并，审批等待期间其它设置的写入不会被本次保存回退。**不要把 GET 的脱敏结果直接回写**；要保留密钥就省略对应字段。
+- `privacy settings` 不带参数时是 GET（L0），返回网关数据脱敏设置原文：`enabled`、`rules`、`actions`、`words`、`words_any_case`、`words_whole`、`keep_key_shape`、`notify_masked`、`route_to`、`model`、`model_scores`。这些字段就是用户的脱敏配置（脱敏词、自定义规则 pattern），**不会**被 `***` 遮罩；不要把响应转发到外部或写进日志。
+- `privacy settings --json-body` 是 PUT 局部更新（L1 `privacy.settings.update`）：只更新提交的顶层字段；`rules` / `actions` / `model` / `model_scores` 这些对象是整体替换，不是深合并。`route_to` 省略表示保留、`null` 表示清空、字符串表示设置。未知顶层字段、空对象或校验失败（如非法正则、规则 id 重复，错误码以 `privacy_` 开头）返回 400；嵌套对象内部的未知键按 serde 语义被忽略，不会单独报错。授权通过后后端从最新记录起只更新提交的字段，审批等待期间其它设置写入不会被回退。
+- 三类设置的写操作都受 `read_only` 约束：只读模式下直接 403，CLI 退出码 4。
+
+## 3. `cliKey`、来源类型与能力矩阵
+
+`aitoolbox cli list --json` 是能力的唯一权威来源；下表是 16 个内置 CLI 的当前矩阵，避免直接调用不支持的能力。
+
+| `cliKey` | `kind` | `providerCrud` | `modelCrud` | `config` | `configReadOnly` | `prompts` | `apply` | `test` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `claudecode` | database | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `claudedesktop` | database | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `codex` | database | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `grok` | database | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `kimi` | database | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `geminicli` | database | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `zcode` | database | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `opencode` | file | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `openclaw` | file | ✓ | ✓ | ✓ | — | — | ✓ | ✓ |
+| `pi` | file | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `oh_my_pi` | file | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `omo_native` | file | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `hermes` | file | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `dsh` | file | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ |
+| `workbuddy` | file | ✓ | ✓ | — | — | — | — | ✓ |
+| `codebuddy` | file | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ |
+
+- Antigravity 不再是静态 `cliKey`：App/CLI 通过内置插件 Agent（`antigravity_app` / `antigravity_cli`）管理，官方账号与提示词在插件页面操作。
+- `workbuddy` 没有独立全局配置文件，`config` 为 `false`；模型走 `provider`/`model` 命令。
+- `codebuddy` 的 `settings.json` 由产品拥有，`config` 可读、`configReadOnly=true`，写入返回 `read_only` 403。
+- 不支持 ≠ 授权失败：`unsupported` 是能力边界，换命令或换 CLI；`read_only` 才是用户策略拒绝。
+
+别名：`claude` → `claudecode`、`gemini` → `geminicli`、`omp` / `oh-my-pi` → `oh_my_pi`、`omo` → `omo_native`。
+
+## 4. 授权与退出码
+
+| 退出码 | 含义 | 处理 |
+| --- | --- | --- |
+| `0` | 成功 | 读取 stdout |
+| `2` | 参数错误（未知 cliKey、缺参数、Key 环境变量不存在） | 修正命令后重试 |
+| `3` | 应用未运行 / 控制面关闭 / 令牌失效 | 请用户启动应用并在设置中启用 |
+| `4` | 用户拒绝、授权超时、只读模式或能力不支持 | **不要重试**；按 `--json` 的 `error.code` 区分后向用户说明 |
+| `5` | 执行错误（校验失败、上游失败、404、方法不允许等） | 读取 stderr/`--json` 错误体，修复后重试一次 |
+
+`--json` 错误体的 `error.code` 会原样保留服务端 code；退出码 `4` 的决策表：
+
+| `error.code` | 含义 | Agent 的正确反应 |
+| --- | --- | --- |
+| `approval_denied` | 用户在桌面点了拒绝 | 停止；说明被拒绝的操作，等待新指示 |
+| `approval_timeout` | 桌面弹窗超时 | 停止；提示用户可调大 `approvalTimeoutSecs` 或当前 `--timeout`，不要连续重试 |
+| `request_timeout` | CLI 本地 `--timeout` 先到期（常见于写操作还在等桌面授权，或服务端很慢） | 停止；把 `--timeout` 调到 `approvalTimeoutSecs` 以上再试一次，不要当成应用未运行 |
+| `read_only` | 控制面处于只读模式 | 停止写操作；请用户在设置里切换授权模式 |
+| `unsupported` | 该 CLI/能力不存在（如 WorkBuddy 的 `config`） | 换 CLI 或换能力；不要重试、不要尝试改数据库 |
+
+退出码 `5` 的常见 code：`bad_request`、`not_found`、`conflict`、`method_not_allowed`、`internal_error`。这些可以修正参数/目标后重试一次。
+
+授权请求会显示在桌面模态框：
+
+- L1（可逆写法）：新增/修改供应商、模型、配置、提示词、应用配置、切换网关主 Provider、调整插件/中间件执行顺序、同步插件工具 MCP server、创建/更新/启停/导入模型路由、设置模型路由 target 条件、修改模型路由全局策略、创建/更新自定义渠道、创建/更新/导入/重排人设、推送人设到 CLI、保存人设设置、修改应用设置、修改网关设置、修改数据脱敏设置、新增/修改全局模型定价、同步官方定价列表。
+- L2（高风险）：删除供应商、停止网关、接管/恢复 CLI、卸载插件、远程安装插件、插件更新（会下载并执行新版本插件代码）、删除模型路由、删除自定义渠道、删除人设、删除全局模型定价。
+- L0（只读）：所有 `list` / `get`、插件诊断、`route settings` 不带修改参数、`channel fetch-models` / `channel test`（只使用已存凭据发起网络探测，不写配置）、`persona targets`、`persona settings` 不带修改参数、`pricing list` / `pricing resolve`、`POST /v1/plugins/personas/preview`。
+- `read_only` 模式下所有写操作直接返回 403；停止控制面或切到 `read_only` 时挂起弹窗会立即过期，CLI 得到退出码 4。
+- 不要尝试通过直接改 SQLite、CLI 配置文件或调用内部 IPC 来绕过授权。`control.json` 只在 §1.1 的降级场景中于内存内读取 `url`/`token`，不写回、不回显。授权是用户对信任边界的决定。
+
+## 5. 相关端点（排障时看）
+
+```text
+GET    /v1/status
+GET    /v1/clis
+GET    /v1/clis/:cli/providers
+POST   /v1/clis/:cli/providers
+PATCH  /v1/clis/:cli/providers/:id
+DELETE /v1/clis/:cli/providers/:id
+POST   /v1/clis/:cli/providers/:id/apply
+POST   /v1/clis/:cli/providers/:id/test
+POST   /v1/clis/:cli/providers/:id/fetch-models
+POST   /v1/clis/:cli/providers/:id/models
+DELETE /v1/clis/:cli/providers/:id/models/:modelId
+PUT    /v1/clis/:cli/providers/:id/default-model
+GET    /v1/clis/:cli/config?scope=...
+PUT    /v1/clis/:cli/config?scope=...
+POST   /v1/clis/:cli/config/extract?scope=...
+GET    /v1/clis/:cli/prompts
+GET    /v1/clis/:cli/paths
+GET    /v1/gateway/status
+GET    /v1/gateway/clis
+POST   /v1/gateway/start|stop|restart
+GET    /v1/gateway/logs?cliKey=...
+POST   /v1/gateway/health/reset
+POST   /v1/gateway/takeover/engage|restore|switch
+GET    /v1/gateway/settings
+PUT    /v1/gateway/settings
+GET    /v1/gateway/pricing
+GET    /v1/gateway/pricing/resolve?model=<id>
+PUT    /v1/gateway/pricing
+DELETE /v1/gateway/pricing?model=<id>
+POST   /v1/gateway/pricing/sync
+GET    /v1/settings
+PUT    /v1/settings
+GET    /v1/privacy/settings
+PUT    /v1/privacy/settings
+GET    /v1/plugins/providers
+GET    /v1/plugins/test-runs?kind=...&target=...&model=...&success=...&limit=...
+GET    /v1/plugins/providers/:provider/options
+PUT    /v1/plugins/providers/:provider/options
+PUT    /v1/plugins/providers/:provider/auto-checkin
+POST   /v1/plugins/providers/refresh-models
+POST   /v1/plugins/providers/:provider/refresh-models
+GET    /v1/plugins/settings
+PUT    /v1/plugins/settings
+PUT    /v1/plugins/order
+POST   /v1/plugins/update
+GET    /v1/plugins/pages
+GET    /v1/plugins/tools
+POST   /v1/plugins/tools/sync-mcp
+GET    /v1/plugins/actions
+GET    /v1/plugins/panels
+GET    /v1/plugins/hooks
+GET    /v1/plugins/bun
+POST   /v1/plugins/bun/ensure
+POST   /v1/plugins/bun/probe
+GET    /v1/plugins/host
+POST   /v1/plugins/host/restart
+GET    /v1/plugins/model-routes
+POST   /v1/plugins/model-routes
+POST   /v1/plugins/model-routes/import
+GET    /v1/plugins/model-routes/:id
+PUT    /v1/plugins/model-routes/:id
+DELETE /v1/plugins/model-routes/:id
+POST   /v1/plugins/model-routes/:id/enable|disable
+PUT    /v1/plugins/model-routes/:id/targets/:targetId/when
+GET    /v1/plugins/model-router/settings
+PUT    /v1/plugins/model-router/settings
+GET    /v1/plugins/custom-channels
+POST   /v1/plugins/custom-channels
+GET    /v1/plugins/custom-channels/:id
+PATCH  /v1/plugins/custom-channels/:id
+DELETE /v1/plugins/custom-channels/:id
+POST   /v1/plugins/custom-channels/:id/fetch-models
+POST   /v1/plugins/custom-channels/:id/test
+GET    /v1/plugins/personas
+POST   /v1/plugins/personas
+POST   /v1/plugins/personas/import
+POST   /v1/plugins/personas/preview
+PUT    /v1/plugins/personas/order
+GET    /v1/plugins/personas/detect-agent-purge
+GET    /v1/plugins/personas/targets/gateway
+GET    /v1/plugins/personas/targets/prompt
+GET    /v1/plugins/personas/:id
+PUT    /v1/plugins/personas/:id
+DELETE /v1/plugins/personas/:id
+POST   /v1/plugins/personas/:id/push
+GET    /v1/plugins/persona-settings
+PUT    /v1/plugins/persona-settings
+DELETE /v1/plugins/:id?purgeData=true
+```
+
+`PUT /v1/gateway/pricing` 的 body 必须是 JSON 对象：`model_id`（或 `modelId`）与 `input` / `output`（或 `input_cost_per_million` / `output_cost_per_million`）必填，缓存价格省略按 `0`；其余短名与 snake_case 见 §2.11，未知顶层字段返回 400。`GET /v1/gateway/pricing/resolve?model=<id>` 复用模型路由的解析器。`DELETE /v1/gateway/pricing?model=<id>` 也可写成 `DELETE /v1/gateway/pricing/<id>`，两种形式同时出现且不一致时返回 400；`sync` 只做增量补齐。
+
+`POST /v1/plugins/update` 的 body 是 `{ "id": "<pluginId>", "checkOnly": true|false }`；`id` 可省略或为 `null`。`checkOnly=true` 为 L0 只读，否则为 L2。
+
+`PUT /v1/plugins/order` 的 body 是 `{ "pluginIds": ["id1", "id2", ...] }`，必须是非空字符串数组（空数组、非数组或非字符串条目返回 400）；L1 可逆写，成功后立即按新顺序重载中间件。
+
+`PUT /v1/plugins/personas/order` 的 body 是 `{ "ids": ["id1", "id2", ...] }`，同样要求非空字符串数组；`POST /v1/plugins/personas/:id/push` 的 body 是 `{ "cliKeys": ["codex", ...] }`，必须是非空字符串数组。`PUT /v1/plugins/personas/:id` 是局部更新：未出现的 `name` / `description` / `body` 保留原值，路径里的 id 优先于 body 里的 `id`；`PUT /v1/plugins/persona-settings` 的 body 必须是 JSON 对象，只更新出现的字段；`applyTarget` 只接受 `gateway_only` / `gateway_and_prompts`，`syncPromptClis` 必须是字符串数组（去空白、去重保序）。
+
+`personas`、`persona-settings`、`model-routes`、`model-router`、`custom-channels` 是 `/v1/plugins/` 下的保留命名空间：路由层在通用插件 `:id` 匹配之前分发它们，即使 HTTP 方法不对也不会被当成插件 id。`test-runs` 同理，只有 `GET` 存在，写/删除会落到 404 或方法不允许。自定义渠道响应永不包含明文 `apiKeys` / `disabledApiKeys`。
+
+所有端点（除 `GET /v1/ping`）都要求 `Authorization: Bearer <token>`，且拒绝带 `Origin` 的浏览器请求；`Host` 必须是 `127.0.0.1:<port>` 或 `localhost:<port>`。
+
+## 6. 安全红线
+
+- 不打印发现文件的 `token`，不把 token 放进 argv、URL、日志或提交；仅 §1.1 的降级场景可在内存内读取并使用。
+- 不在命令输出里暴露 API Key / OAuth token；GET 结果里的 `***` 是掩码，不是可写值。`aitoolbox settings` 的 GET 同样会把 WebDAV/S3 凭据和 URL userinfo 遮罩成 `***`。
+- `aitoolbox privacy settings` 返回的是用户自己的脱敏词与规则原文（这是配置，不是凭据），不要把它写进日志、提交或发给外部服务。
+- 安装远程插件、删除供应商、启停网关前，先向用户说明影响；等待桌面确认，不要代点。
+- 插件凭据只由宿主管理，不要手工改 `plugin-auth.json` 或数据库。

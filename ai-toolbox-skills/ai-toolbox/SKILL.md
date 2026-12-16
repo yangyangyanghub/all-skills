@@ -1,0 +1,324 @@
+---
+name: ai-toolbox
+description: AI Toolbox 桌面应用的内置使用指南与 Agent 行动手册。当用户提到 AI Toolbox、aitoolbox 命令、本地控制 API / control API、Coding CLI 供应商与模型配置、Proxy Gateway 接管或故障切换、Magpie 插件、Skills/MCP 同步、WSL/SSH 同步、备份恢复时，先读本技能。也适用于排障：aitoolbox 退出码 3/4/5、approval_denied、approval_timeout、read_only、unsupported、gateway 端口占用或插件模型连不通。
+---
+
+# AI Toolbox 使用指南
+
+AI Toolbox 是面向 AI 编程工具的个人配置工作台。它把分散在各 CLI 里的供应商、模型、提示词、Skills、MCP 和会话集中到一处管理，并可在本机启动统一代理网关。
+
+本技能是随应用版本发布的内置文档，只读且不可删除。**Agent 优先通过 `aitoolbox` 操作 AI Toolbox**，不要直接改数据库、受管配置文件或内部 IPC。
+
+## 1. Agent 行动 SOP
+
+### 1.1 先确认控制面可用
+
+```bash
+aitoolbox status --json
+```
+
+- 返回 `running: true` 才继续。
+- 退出码 `3` 表示应用没启动、控制面被关闭或令牌失效。请用户在「设置 → Agent 集成（本地控制）」中启用；默认不要读取/复制发现文件里的 token，只有本机找不到任何 `aitoolbox` 二进制时，才按 §3.9 的受限降级方式在内存中读取。
+- 需要完整命令树、退出码与 `cliKey` 枚举时，读 `references/control-cli.md`。
+
+### 1.2 再确认能力边界
+
+```bash
+aitoolbox cli list --json
+```
+
+关注目标 CLI 的 `providerCrud`、`modelCrud`、`config`、`configReadOnly`、`prompts`、`apply`、`test`。Antigravity 没有自定义渠道；CodeBuddy 的全局配置只读；WorkBuddy 没有全局配置文件；OpenClaw / WorkBuddy 没有提示词方案。返回 `unsupported` 是能力边界，换 CLI 或换命令，不要当成授权失败重试。
+
+### 1.3 通过 `aitoolbox` 执行并验收
+
+- 查询：`aitoolbox provider list --cli codex --json`、`aitoolbox config get --cli codex --json`、`aitoolbox cli paths --cli codex --json` 等。
+- 写入：新增/修改供应商 → `apply` → `provider test`；改全局配置 → `config set` 后再 `config get` 核对；提示词 → `prompt apply` 后检查 `isApplied`。
+- 网关：`gateway status` / `gateway clis` → `engage` 或 `switch` → `gateway logs --only-failed`；停止前先 `restore`。
+- 已被网关接管的 CLI 不要手工 `restore` 再改供应商：直接 `provider update` / `provider apply` / `model add`，后端会恢复直连、写入、再按原模式重新接管。
+- 插件：`plugin install` → `plugin reload` → `plugin logs` / `plugin middleware` / `plugin accounts` → `plugin link-cli`；npm/GitHub 插件检查或升级用 `plugin update [id] [--check-only]`；中间件执行顺序用 `plugin reorder <id>...`（`#1` 最先执行）；渠道/账号模型测试的请求与回复留痕用 `plugin test-runs [--kind ...] [--target ...] [--failed]`。
+- 插件运行环境：`plugin settings`（Bun 路径、npm registry、是否跟随应用代理、自动更新开关/间隔）、`plugin bun-status` / `plugin bun-ensure` / `plugin bun-probe <path>`、`plugin host-status` / `plugin host-restart`、`plugin pages`（自定义页面清单）。
+- 插件扩展与诊断：`plugin tools`（Provider 插件 `tool` 钩子导出的工具 + 网关 MCP 端点）、`plugin sync-tools-mcp`（同步到中央 MCP 管理，L1）、`plugin actions` / `plugin panels`（菜单动作与内嵌面板）、`plugin hooks`（异步 `magpie.hooks` 诊断）。
+- 模型路由与自定义渠道：`aitoolbox route list|get|create|update|enable|disable|delete|import|set-when|settings` 管理内置 `model-router`（公开模型 id → 多渠道 target，支持优先级/权重/粘性/条件路由）；`aitoolbox channel list|get|create|update|delete|fetch-models|test` 管理 OpenAI/Anthropic/Gemini 自定义上游。`route set-when` 按请求内容（token 量、流式、图片/文档、请求格式、推理档位、本地时段、请求头）筛选 target，敏感请求头条件值在响应中显示为 `***`。删除是 L2；渠道 API Key 只走 `--api-key-env`、`--api-key-stdin` 或 `--json-body`，不要写进 argv。
+- 全局模型定价：`aitoolbox pricing list|resolve|set|delete|sync`。全局 `model_pricing` 表是**全系统唯一的价格事实源**，网关统计、请求明细、本地 Session 估算、模型路由以及 Pi / OMP / OMO Native / OpenClaw 等同步共用这一份定价；模型路由的 `modelCard` 只描述模型能力，不存独立价格副本。`list` / `resolve` 是 L0（`resolve` 会显示命中行与 `exact` / `fallback`），`set` / `sync` 是 L1，`delete` 是 L2。
+- 人设：`aitoolbox persona list|get|create|update|delete|use|mode|enable|disable|settings|import|push|targets` 管理系统提示词。`persona use <id>` 切换激活人设并默认打开引擎（`--no-enable` 只切换）；`persona delete` 是 L2；`persona push <id> --cli <key>` 把正文写入各 CLI 的提示词方案。完整参数见 `references/control-cli.md` §2.10。
+- 设置：`aitoolbox settings` 读取/局部更新应用设置（GET 会把 WebDAV/S3 凭据与 URL userinfo 遮成 `***`），`aitoolbox privacy settings` 读取/局部更新网关数据脱敏配置；写操作均为 L1，未知顶层字段、类型错误或空对象返回 400。
+- 每次写操作后做一次只读核对，不要只相信退出码。
+
+### 1.4 授权与失败处理
+
+- 默认授权模式是「每次都询问」：L1 可逆写入和 L2 高风险操作都会在桌面弹窗等待用户点击。
+- 退出码 `4` 表示用户拒绝、授权超时、本地等待超时、只读模式或能力不支持。看 `--json` 的 `error.code`：`approval_denied` / `approval_timeout` / `request_timeout` / `read_only` / `unsupported`。**不要循环重试、不要换端口/换命令绕过，也不要说“已经完成”。** 向用户说明具体原因，等待新指示。`request_timeout` 是 CLI 的 `--timeout` 先到期（常见于还在等授权），把 `--timeout` 调到 `approvalTimeoutSecs` 以上再试，不要当成应用没启动。
+- 退出码 `5` 是执行错误（`bad_request`、`not_found`、`conflict`、`method_not_allowed`、`internal_error`）：读取 stderr 或 `--json` 错误体，修正参数/目标后重试一次；仍失败就报告事实。
+- 写操作默认等待桌面授权，`--timeout` 默认 120 秒，必须大于设置页的 `approvalTimeoutSecs`（默认 60 秒）。
+- API Key 只通过 `--api-key-env` 或 `--api-key-stdin` 传入；不要把 Key 放进 argv、日志、聊天记录或提交。
+
+### 1.5 绝对不要做
+
+- 不要直接读写 SQLite、`~/.ai-toolbox/control.json`、`plugin-auth.json` 或各 CLI 的受管配置文件来绕过授权。唯一例外是 §3.9 的受限降级：仅在内存中读取发现文件的 `url`/`token` 发起临时排障请求，不写回、不回显。
+- 不要读取、打印或提交用户的 API Key、OAuth token、Cookie 或私钥明文。
+- 不要把发现文件里的 token 写进 URL、环境变量示例、脚本或仓库。
+- 不要在用户未确认的情况下卸载插件、删除供应商、停止网关或切换到 `auto_approve`。
+
+## 2. 核心能力速览
+
+| 能力 | 能做什么 | 用户通常在哪里操作 |
+| --- | --- | --- |
+| Coding CLI 配置管理 | 统一管理 16 个内置 Coding CLI 与动态插件 Agent 的供应商、模型、官方账号、全局提示词、插件和根目录 | 左侧对应 CLI 的 Tab，或 `aitoolbox` |
+| Proxy Gateway | 在本机启动多协议代理网关，接管 Claude Code / Claude Desktop / Codex / Grok / Kimi / Gemini CLI / OpenCode / WorkBuddy / CodeBuddy 等客户端，做协议转换、故障切换、请求日志和用量统计 | `Gateway` Tab，或 `aitoolbox gateway` |
+| 数据脱敏 | 在请求发往上游前把密钥、个人信息和自定义词替换为确定性占位符，响应再还原；支持内置规则、字面量/正则/前缀规则、脱敏词、本地模型、插件模型、Provider 跳过与 `route_to` | `Gateway` → 设置 → 数据脱敏，或 `aitoolbox privacy settings` |
+| Skills 中央仓库 | 从 Git 仓库或本地目录安装 Skill，保存在中央仓库，再按工具同步；支持 Universal 公共目录、自动发现、分组、标签和批量操作 | `Skills` Tab |
+| MCP 管理 | 集中维护 MCP Server，导入导出、分组、收藏，并同步到多个支持 MCP 的工具 | `MCP` Tab |
+| 会话管理 | 浏览、搜索、重命名、导入、导出和删除各 CLI 的会话记录 | 各 CLI Tab 的会话区或 `Session` 入口 |
+| WSL / SSH 同步 | 把本机配置、MCP 和 Skills 同步到 WSL 或远程 SSH 主机 | `Settings` → WSL / SSH |
+| 备份恢复 | 本地、WebDAV、GitHub/Gitee 私有仓库备份，可加密、可自动执行 | `Settings` → 备份 |
+| 插件体系 | 安装、重载、检查更新和升级 Magpie / OpenCode 兼容插件；Provider 渠道（多账号、额度、签到、模型发现）、可排序的 `rquickjs` 网关中间件与 `onAccount`、异步 `magpie.hooks`、`tool` 钩子到本机 MCP、自定义页面 / `magpie.actions` / `magpie.panels`，并用能力矩阵提示未支持项 | `Plugins` / 插件中心，或 `aitoolbox plugin` |
+| 模型路由 | 把一个公开模型 id 映射到多条上游渠道 target，支持优先级、权重、粘性会话、条件路由（token/模态/请求头/时段等）与自适应/加权轮询/故障切换策略 | 插件中心的模型路由，或 `aitoolbox route` |
+| 全局模型定价 | 统一维护每百万 token 的输入/输出/缓存读写价格；网关统计、请求明细、Session 估算与模型路由共用同一份定价 | Gateway 的模型定价，或 `aitoolbox pricing` |
+| 自定义渠道 | 直接配置 OpenAI Chat/Responses、Anthropic、Gemini 兼容上游，支持多 Key 轮换、header/body 覆盖与模型发现/测试 | 插件中心的自定义渠道，或 `aitoolbox channel` |
+| 人设 | 保存可编辑的系统提示词，启用后在网关请求中替换/追加（replace/strict/append/off），可从 GitHub / 本地目录 / agent-purge 导入并推送到各 CLI 的提示词方案 | 插件中心的人设页面，或 `aitoolbox persona` |
+| 本地控制 API | 让本机 Agent 通过 `127.0.0.1` + Bearer Token 调用同一套配置能力，写操作默认弹窗授权 | `Settings` → Agent 集成 |
+| 系统托盘 | 不打开主窗口即可切换常用供应商、模型、提示词、MCP 和 Skills | 托盘菜单 |
+| 深链接 | 通过 `aitoolbox://` 导入或分享供应商配置 | 浏览器 / 聊天应用 |
+
+插件扩展命令速览：
+
+```bash
+aitoolbox plugin tools           # Provider 插件导出的工具 + 网关 MCP 端点（/mcp/plugins）
+aitoolbox plugin sync-tools-mcp  # 创建/刷新中央 MCP server ai-toolbox-plugins（L1）
+aitoolbox plugin actions         # magpie.actions 菜单动作
+aitoolbox plugin panels          # magpie.panels 内嵌面板
+aitoolbox plugin hooks           # 异步 magpie.hooks 诊断（calls/failures/avgMillis）
+aitoolbox plugin reorder <id>... # 设置插件/中间件执行顺序（L1，#1 最先执行）
+```
+
+模型路由与自定义渠道速览：
+
+```bash
+aitoolbox route list            # 公开模型 id → 渠道 target
+aitoolbox route set-when <id> --target <targetId> --cond prompt_tokens:lt:4000 --cond request_header.User-Agent:contains:claude
+aitoolbox route settings        # 全局负载均衡/粘性策略（GET）
+aitoolbox channel list          # 自定义渠道（Key 只显示掩码与计数）
+aitoolbox channel fetch-models <id>  # 用已存凭据拉取上游模型（L0）
+```
+
+条件路由用 `targets[].when` 表达：`--cond <field>:<op>:<value>` 可重复（`--logic and|or` 组合），`--clear` 清空，`--json-body` 提交完整 `when`。敏感请求头条件（如 `request_header.Authorization`）在响应中脱敏为 `***`，不能回写。删除路由/渠道是 L2；`channel create/update` 的 Key 只能通过 `--api-key-env`、`--api-key-stdin` 或 `--json-body` 传入。
+
+全局模型定价速览（`model_pricing` 是全系统唯一价格事实源；模型路由 `modelCard` 不存价格副本）：
+
+```bash
+aitoolbox pricing list [--query <text>]  # 全局价格表（L0）
+aitoolbox pricing resolve <modelId>      # 命中行与 exact/fallback（L0）
+aitoolbox pricing set --model-id <modelId> --input <USD> --output <USD>  # 新增/修改（L1）
+aitoolbox pricing delete <modelId>       # 删除一行（L2）
+aitoolbox pricing sync                   # 增量补齐官方价格，不覆盖已有行（L1）
+```
+
+安装插件时返回的 `contributions.unsupportedFeatures` 会列出本版本尚未消费的能力：目前只有 `replaces`，以及**无法解析为 launcher 的** `privacyModels` 声明。合法的 `magpie.privacyModels` launcher 与 `magpie.agent` 已消费；这是明确提示，不是静默失效。开发细节见 `references/plugins.md`。
+
+## 3. 常用操作
+
+### 3.1 新增或切换供应商
+
+1. 打开目标 CLI 的 Tab，例如 `Claude Code`、`Codex`、`OpenCode`。
+2. 点击「添加供应商」，填写名称、Base URL、API Key 和模型。
+3. 保存后在供应商卡片上点击「启用 / 应用」，AI Toolbox 会按该 CLI 的原生配置格式写入，并保留未知字段。
+4. 需要跨工具复用时，用供应商卡片的分享/深链接功能，而不是手工复制多份配置。
+
+用 `aitoolbox` 时：
+
+```bash
+aitoolbox provider create --cli codex --name "Demo" --base-url https://api.example.com/v1 --model demo-model --api-key-env DEMO_KEY
+aitoolbox provider apply --cli codex --id <providerId>
+aitoolbox provider test --cli codex --id <providerId>
+```
+
+注意：
+
+- 每个 CLI 的配置路径和文件格式不同，不要用同一段 JSON/TOML 到处粘贴。
+- 配置根目录可在对应 Tab 的根目录设置中修改；保存后依赖该路径的 Skills/MCP 目标也会跟着重算。
+- 官方账号与自定义供应商是两条链路：官方账号负责 OAuth/额度，自定义供应商负责 Base URL/API Key。
+- GET 返回里的 `***` 是凭据掩码。PATCH 不传 `apiKey` 时会保留原 Key；把掩码原样回传也不会覆盖真实值。
+
+### 3.2 开启 Gateway 接管与跨协议转换
+
+1. 打开 `Gateway` Tab，确认监听端口（默认 `37123`）和启动状态。
+2. 在「接管 / 应用」区域选择要接管的 CLI。接管后，该 CLI 的请求会先进入本机网关。
+3. 在供应商上配置目标协议。网关支持四类协议的互转：
+   - Anthropic Messages：`/v1/messages`
+   - OpenAI Chat Completions：`/v1/chat/completions`
+   - OpenAI Responses：`/v1/responses`
+   - Gemini Native：`/v1beta/...`
+4. 外部客户端也可以直接调用网关，不需要经过 CLI 接管。
+5. 请求日志和用量统计在 `Gateway` 的统计/明细页查看；后台事件只静默刷新数据。
+
+客户端连接网关时，Base URL 通常填写：
+
+```text
+http://127.0.0.1:37123
+```
+
+Anthropic 风格客户端使用 `http://127.0.0.1:37123/v1/messages`；OpenAI 风格客户端使用 `/v1` 或 `/v1/chat/completions`；Gemini 风格客户端使用 `/v1beta`。
+
+用 `aitoolbox` 时：`aitoolbox gateway status`、`aitoolbox gateway clis --json`、`aitoolbox gateway engage --cli codex --mode failover`、`aitoolbox gateway switch --cli codex --provider <id>`、`aitoolbox gateway logs --only-failed`。`gateway clis` 的 `mode`/`primaryProviderId`/`aggregate` 是当前接管的事实源；切换主 Provider 用 `switch`，不会丢 aggregate 配置。`stop` 前必须先 `restore` 所有被接管的 CLI。
+
+### 3.3 官方账号切换与额度查看
+
+- 官方账号在对应 CLI Tab 的官方账号区域管理，可登录、刷新、切换、删除。
+- 额度查询是只读操作，不会替你刷新令牌或自动换号。
+- 不同 CLI 的额度窗口不同（5 小时、周、月等）；页面展示的是供应商实际返回的结果，失败时保持未知，不伪造余额。
+- 切换账号后，已经启动的会话可能需要重启才能读取新凭据。
+
+### 3.4 Skills 中央仓库与 Universal 同步
+
+- Skills 的事实源是「中央仓库」，不是某个工具的运行时目录。默认在应用数据目录下的 `skills/`，可在 `Skills` 设置里修改。
+- Universal（`shared_agents`）对应 `~/.agents/skills`，是 agentskills.io 风格的跨工具公共目录；Cline、Warp、Kimi 等工具也会读取它。
+- 安装 Skill 后，在卡片底部的工具图标处点击即可同步或取消同步；`+` 菜单可添加更多工具。
+- 同步模式由 AI Toolbox 自动选择：优先符号链接，Windows 无权限时退回目录接合点，Cursor / Antigravity CLI / Antigravity Global 等不支持链接的工具强制复制。
+- 复制模式的目标不会自动跟随中央仓库更新。中央仓库内容更新后，需要让 AI Toolbox 重新同步该工具（更新链路会自动重拷已启用工具）。
+- 自动发现每 60 秒扫描一次配置的来源目录，只把「本轮新纳管」的 Skill 分发到目标工具；不会把用户手动取消的工具绑定重新加回来。
+- 分组、备注、标签是 AI Toolbox 内部元数据，不写入 `SKILL.md`，也不触发工具同步。
+- 内置技能 `ai-toolbox` 随应用发布，不可删除、不可编辑，但可以自由取消 Universal 或任意工具的同步。
+
+### 3.5 MCP 管理
+
+- 在 `MCP` Tab 添加 Server，可选择传输方式（stdio / HTTP / SSE）和启动命令或 URL。
+- 保存后按工具同步；各工具的 MCP 配置文件和字段名不同，AI Toolbox 负责转换。
+- 导入/导出和分组只作用于管理元数据，不会删除工具目录里的外部 MCP 配置。
+
+### 3.6 WSL / SSH 同步
+
+- WSL 同步由 `skills-changed` 等事件触发，把中央仓库内容同步到 WSL 侧的 `~/.ai-toolbox/skills`，再按工具策略维护副本或链接。
+- SSH 同步是独立链路，不走文件映射；它把配置、MCP 和 Skills 同步到远端统一目录。
+- 对于已经在 WSL 内直接运行的 CLI（WSL Direct），不要再用 Windows 侧路径重复写入其 Skills 目录。
+- 远端目标清理失败时，AI Toolbox 会保留中央条目并记录 warning，下次同步重试。
+
+### 3.7 备份与恢复
+
+- 备份入口在 `Settings` → 备份；支持本地目录、WebDAV、GitHub/Gitee 私有仓库。
+- 可以选择备份项、排除敏感文件，并设置加密口令。加密口令保存在系统凭据库，不写进备份文件。
+- 备份是「配置与元数据」备份，不是所有工具运行时目录的完整镜像。
+- 恢复后建议重启应用，让托盘、WSL/SSH 和网关重新读取配置。
+- 跨机器恢复时，路径会尽量按 `~/...`、`%APPDATA%/...` 这类可迁移形式解析；旧机器的绝对用户路径不保证可用。
+
+### 3.8 本地控制面与 `aitoolbox`
+
+- 默认开启，只监听 `127.0.0.1:0`（随机端口），令牌写入私有 `control.json`；设置页只显示状态、策略和安装入口，**永远不显示 token**。
+- 默认「每次都询问」：写操作会在桌面弹窗等待用户确认；`approvalTimeoutSecs` 默认 60 秒（可设 15–300），CLI 的 `--timeout` 要大于它。
+- 安装：设置页「Agent 集成 → aitoolbox 命令行 → 安装到 PATH」，或直接运行仓库构建出的 `aitoolbox`。安装后重开终端；`command not found` 通常是 PATH 未刷新，`unknown subcommand` 通常是旧二进制，重新安装即可。安装过一次后，桌面端升级会在启动时自动把已安装的 `aitoolbox` 同步为新版本，不需要每次升级后重新安装。
+- 常用命令与退出码见 §1 和 `references/control-cli.md`，这里不再重复。
+
+### 3.9 本机没有 `aitoolbox` 命令时
+
+`command not found` 只说明命令不在 PATH 中，不代表控制面没启动，也不要先让用户重装应用。按以下顺序处理：
+
+1. **先按常见落点直接用绝对路径调用**（不修改 PATH）：
+   - Windows：`%LOCALAPPDATA%\AI Toolbox\bin\aitoolbox.exe`；或桌面端可执行文件同目录的 `aitoolbox.exe`。
+   - macOS：`~/.local/bin/aitoolbox`；或 `/Applications/AI Toolbox.app/Contents/MacOS/aitoolbox`。
+   - Linux：`~/.local/bin/aitoolbox`；或 `/usr/bin/aitoolbox`。
+   - 本地开发仓：`cli/target/release/aitoolbox`、`cli/target/debug/aitoolbox`（Windows 带 `.exe`）。
+
+   找到后先用 `<绝对路径> status --json` 验证，后续命令沿用同一路径。
+2. **只是 PATH 未刷新时**：请用户在桌面端「设置 → Agent 集成（本地控制）」点一次「安装 aitoolbox 到 PATH」，然后重开终端。安装成功后，以后升级桌面端会自动同步更新已安装的 `aitoolbox`，无需重复安装。
+3. **本机确实找不到任何 `aitoolbox` 二进制时**，才使用受限降级：仅在内存中读取发现文件（默认 `~/.ai-toolbox/control.json`，可用 `AI_TOOLBOX_CONTROL_FILE` 覆盖）中的 `url` 与 `token`；发现文件没有独立的 `port` 字段，端口从 `url`（`http://127.0.0.1:<port>`）解析。然后直接请求 `http://127.0.0.1:<port>/v1/...`，带上 `Authorization: Bearer <token>`。
+   - **严禁打印、回显、写日志或提交 token 明文**，也不要把 token 放进 URL、argv、环境变量示例或脚本；用一次性脚本从文件读取并只发送请求头。
+   - 不要带 `Origin` 请求头（会被 403），`Host` 必须是 `127.0.0.1:<port>` 或 `localhost:<port>`。
+   - 该方式只用于临时排障，长期使用仍应安装 `aitoolbox`。
+
+### 3.10 数据脱敏：操作与排查
+
+数据脱敏在 **Gateway → 设置 → 数据脱敏** 中启用。它只处理经过本机网关的请求，不修改 CLI 原始配置或上游已保存的历史。
+
+**配置项**
+- 总开关：关闭时 `begin` 直接返回，不解析正文、不跑规则/模型、不生成占位符、不发通知；`provider skip` 与 `route_to` 也不会生效。
+- 内置规则：凭据/私钥/密码/连接串/邮箱/IP 与 12 类个人信息；个人信息规则默认关闭，需要逐项开启。
+- 自定义规则：`literal` 精确文本、`regex` Rust 正则、`prefix` 前缀 + 至少 8 个 `A-Za-z0-9_-` 字符（可出现在文本任意位置，前缀本身 3–64 字符）。优先级高的先匹配，重叠只替换一次。
+- 类别动作：`mask` 替换为确定性占位符 `__AITB_PRIV_<16 hex>__`；`warn` 保留原文但记录命中；`block` 在请求发往任何 Provider 前拒绝。`block` 优先于 `warn`/`mask`。
+- 脱敏词：普通词、任意大小写、整词三种模式；与自定义规则共用命中列表。
+- 白名单：精确值、trim 后 ASCII 小写比较，按子串保护；当前**不支持通配符**。
+- `keep_key_shape`：只对 `API_KEY` 生效，保留 `sk-`、`ghp_` 等可识别前缀，后半段仍是占位符。
+- 本地模型：内置 AstrLink Guard 或插件提供的 `pf-serve` 模型；`minScore` 默认 0.8，下限 0.5。请求详情会记录 `model_used` / `model_failed`。
+- 命中提醒：开启后每个发生 mask 的请求最多弹一条系统通知，只含数量/类别，不含 preview、规则 id 或原值；它不是可查询的历史。
+- Provider 级“不脱敏”：该 Provider 收到原文，请求详情不保存 body/headers；`block` 仍然优先。
+- `route_to`：只有预扫描确认会 mask、且目标模型的所有候选 Provider 都“不脱敏”时才按原文转发；首版仅标准 HTTP，不改写 WS/Agent/插件路由。
+
+**查看命中与排查**
+1. **请求详情（首选）**：Gateway →「请求记录」→ 点开请求 →「数据脱敏」。可看到 `matched_values`、`restored_values`、`rules`、`hits[]`（kind、action、by、rule_id、preview、original_len、placeholder）。个人信息/词表 preview 只保留第 1 个字符；密钥类只在长度 ≥16 时保留最多 4 个非随机前缀字符，**永不保留尾部**。
+2. **原值对照**：只有点击「显示原值」才调用 `proxy_gateway_reveal_privacy_values(trace_id)`。原值只存在内存：30 分钟、最多 256 个请求、总量 4 MiB、单值 64 KiB；应用/网关重启或超时后显示“原值已过期或不可用”。它不写 JSONL、SQLite、应用日志或导出文件。
+3. **JSONL 明细**：请求日志开启时，每条请求追加到 `<data-dir>/proxy-gateway/request-logs/YYYY-MM-DD.jsonl`；Windows 默认 `<data-dir>` 是 `%APPDATA%\com.ai-toolbox`。用 `rg '"trace_id":"<id>"'` 或 `jq -c 'select(.detail.summary.trace_id=="<id>") | .detail.privacy'` 查看。`request_log_enabled` 默认开启；`store_request_body`/`store_headers` 默认关闭，只影响正文/头，隐私命中元数据仍会写入。
+4. **没有记录**：确认请求日志未关闭；请求是否走了 provider skip / `route_to`（这两类不存 body/headers，只显示 `provider_skipped` / `route_to`）；是否被 `block`（请求没有发往上游，详情标失败）；是否是 GET/HEAD 空 body 等不参与脱敏的请求。
+5. **没有命中**：检查规则是否启用、动作是否为 `warn`/`block`、值是否被白名单保护、字段/协议是否参与扫描；模型请求看 `model_failed`（`unavailable`=模型不可用/未下载，`load`=加载失败，`inference`=推理或崩溃，`timeout`=2 秒预算超时，`truncated`=文本过大）。插件模型还要检查插件启用、权重路径、launcher 和 `aitoolbox plugin logs`。
+6. **模型失败的当前边界**：模型启用后，模型失败（`unavailable` / `load` / `inference` / `timeout` / `truncated`）会**阻断实时请求**，返回 400 `privacy_request_blocked`，message 为 `privacy_model_failed: <code>`；不会降级到规则结果继续发送。预览与日志副本仍只跑规则。显式 `skip_privacy` 的 provider 是 unmasked 路由，不运行模型，因此模型失败不阻断它，但 `block` 仍优先。如果模型保护是硬要求，先确认模型状态为 ready 且插件权重可读；否则关闭模型，或接受未就绪期间的请求阻断。
+7. **CLI 排查**：`aitoolbox privacy settings --json` 是 L0，返回的 `words`/规则是配置原文，不会遮罩，禁止写日志或发外部；`--json-body` 写操作是 L1，`read_only` 返回 403/退出码 4，审批拒绝/超时也是退出码 4。错误码以 `privacy_` 开头通常是配置校验失败（如非法正则、规则 id 重复、prefix 长度越界）。
+8. **安全提醒**：`aitoolbox settings` 的 GET 会遮罩 WebDAV/S3 凭据与 URL userinfo；不要拿 GET 结果直接回写。隐私 GET 刻意不脱敏，因为它是用户自己的脱敏配置。
+9. **下一轮报 `privacy_history_missing` / `privacy_history_scope_mismatch`**：确认上一轮与当前轮是否同一 Provider、同一会话，且未超过 30 分钟/2,048 条限制。provider skip 与生效的 `route_to` 在标准 HTTP（含 SSE）成功响应中会按实际 Provider 登记 response ID；WebSocket 的 skip/route_to 暂不登记，换 Provider 或换会话也会按既有规则拒绝。
+
+## 4. 常见问题排查
+
+### 4.1 网关启动失败或端口占用
+
+- 先确认 `Gateway` 页面显示的监听端口是否被其他进程占用。Windows 可用 `netstat -ano | findstr :37123`，macOS/Linux 可用 `lsof -i :37123`。
+- 如果端口被占用，修改 Gateway 监听端口后重启网关。
+- 检查是否有防火墙/安全软件拦截 `127.0.0.1` 本地监听。
+- 看 Gateway 的运行日志和请求明细；后台的 usage 记录事件只刷新数据，不代表失败。
+- 接管后 CLI 报 401/403 时，先确认对应供应商的 Key 和 Base URL，再确认网关是否真的启动。
+- `gateway stop` 报「仍有 CLI 被接管」时，先 `aitoolbox gateway restore --cli <key>`，不要强杀进程。
+
+### 4.2 插件里的模型连不通
+
+- 在插件中心打开对应 Provider，先确认账号状态为已登录。
+- 点「检查 / 连通性测试」，确认模型列表能拉到；或 `aitoolbox plugin account-check <provider>`。
+- 测试失败时用 `aitoolbox plugin test-runs --target <渠道 id 或名称> --failed --json` 查看留痕：请求 URL/headers/body、上游响应 body、状态码与延迟都在里面；日志保留 7 天，凭据已脱敏，正文按 32 KiB 截断。
+- Provider 插件依赖 Bun：先 `aitoolbox plugin bun-status` 看是否可用；不可用时 `aitoolbox plugin bun-ensure`，或设置 `--bun-path` / 用 `plugin bun-probe <path>` 验证手填路径。
+- Bun 宿主异常（崩溃、熔断、请求卡住）时看 `aitoolbox plugin host-status` 与 `aitoolbox plugin logs`；确需复位再用 `aitoolbox plugin host-restart`（会中断进行中的插件请求）。
+- 如果 Provider 插件声明的模型 `npm` 与上游协议不匹配，网关会按声明的协议转发；检查 `npm` 映射是否正确：
+  - `@ai-sdk/anthropic` → Anthropic Messages
+  - `@ai-sdk/openai` → OpenAI Responses
+  - `@ai-sdk/openai-compatible` / `@ai-sdk/openrouter` / `@ai-sdk/deepseek` / `@ai-sdk/xai` → OpenAI Chat
+  - `@ai-sdk/google` / `@ai-sdk/google-vertex` → Gemini Native
+- OAuth 账号过期时，先让插件后台续期或重新登录；不要手工改 `plugin-auth.json`。
+- 只有「添加到 CLI」后仍不通，检查该 CLI 是否已被网关接管，以及它是否读取了正确的配置文件。
+
+### 4.3 控制面 / aitoolbox 不工作
+
+- `command not found`：`aitoolbox` 未安装或 PATH 未刷新；`unknown subcommand` / 参数与文档不一致：旧二进制，重新安装后重跑 `aitoolbox status --json`。
+- `aitoolbox status` 退出码 `3`：应用未启动、控制面关闭或发现文件失效。先在设置里确认「启用本地控制 API」为开，再看 `url` 是否非空。
+- 退出码 `4` 按 `--json` 的 `error.code` 处理：`approval_denied` / `approval_timeout` 等待用户，`request_timeout` 把 `--timeout` 调到 `approvalTimeoutSecs` 以上再试，`read_only` 请用户改授权模式，`unsupported` 换能力；**统一不要重试轰炸**。
+- 退出码 `5`：看 `error.code`（`bad_request`、`not_found`、`conflict`、`method_not_allowed`、`internal_error`），修正目标后重试一次。
+- 出现 `Host` / `Origin` 403 是安全防护，不要尝试伪造请求头；用 `aitoolbox` 或本机工具访问。
+- 发现文件路径以设置页显示为准；不要 `cat` 它，也不要把内容粘到聊天里。只有 §3.9 的受限降级才在内存中读取 `url`/`token`，且不回显。
+
+### 4.4 Windows 路径与 WSL Direct
+
+- Windows 上路径比较不区分大小写；配置里统一使用正斜杠，运行时再转换。
+- 当某个 CLI 的配置根被设置成 `\\wsl.localhost\...` 时，它的 Skills 目标也会解析为 WSL UNC 路径，但同步源仍然是中央仓库。
+- 「WSL Direct」表示该 CLI 直接在 WSL 内运行，AI Toolbox 不应再通过 Windows 侧路径维护同一个目录。
+- 遇到 `Path does not exist` 或 UNC 写入失败，先确认 WSL 发行版正在运行、路径存在，并且当前用户有权限。
+
+### 4.5 配置路径自定义
+
+- 每个 CLI 的根目录可以在对应 Tab 修改；Skills 的中央仓库路径在 `Skills` 设置里修改。
+- 修改前先确认新路径可读写；路径迁移会做源/目标重叠校验，不允许把仓库复制到自身内部。
+- 配置路径变更后，依赖它的 Skills/MCP 目标会重新解析；旧目标可能留下 warning，不会静默删除用户文件。
+- 不要把中央仓库设置成某个工具的运行时目录，除非你明确知道两者是同一个物理目录。
+
+### 4.6 备份与恢复的边界
+
+- 备份不包含：正在运行的进程状态、系统凭据库明文、临时缓存、Git 克隆缓存。
+- 恢复不会自动改写第三方工具的运行时目录；它恢复的是 AI Toolbox 管理的配置和元数据。
+- 恢复后如果某个 Skill 显示来源 warning，按提示手动恢复源目录或重新安装，AI Toolbox 不会自动重建用户内容。
+- 加密备份必须使用同一口令恢复；口令丢失无法找回。
+
+## 5. 给 AI Agent 的操作原则
+
+- 先 `aitoolbox status --json`，再 `aitoolbox cli list --json`；不确定字段时先 GET 观察现状。
+- 优先使用 `aitoolbox` 的现有命令和原生 helper；不要凭记忆猜字段，不要直接写数据库或受管文件。
+- 任何写工具目录的操作都要先确认「源是中央仓库 / 配置源」，不要把工具运行时目录当成源。
+- 不要打印或提交用户的 API Key、OAuth token、`plugin-auth.json` 明文或发现文件 token；发现文件 token 只允许在 §3.9 的降级场景中于内存内使用。
+- 修改配置前先备份目标文件；优先使用各 CLI 的原生写入 helper，保留未知字段、注释和顺序。
+- 遇到授权弹窗，等待用户决定；用户拒绝后不要用其他路径绕过。
+- 遇到不确定的行为，先在 UI 里复现并查看 Gateway 日志/请求明细，再定位到后端模块。
+
+## 6. 参考文档
+
+- `references/control-cli.md`：`aitoolbox` 完整命令树、`cliKey`/scope 枚举、授权风险等级、退出码与安全红线。
+- `references/plugins.md`：插件类型、清单、Bridge API、中间件沙箱、Provider 宿主、市场 `registry.json` 与本地热调试闭环。

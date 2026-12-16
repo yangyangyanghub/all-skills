@@ -28,3 +28,23 @@ def test_crop_to_ratio_has_target_ratio():
 def test_resize_to_spec_exact():
     out = cr.resize_to_spec(make_img(), (413, 531))
     assert out.size == (413, 531)
+
+
+def test_face_crop_box_matches_face_mm():
+    _, top, w, h = cr.face_crop_box((402, 461), 28, 300, head_top_px=83, chin_px=818, center_x=645, top_margin_mm=3)
+    scale = 461 / h
+    face_px = 28 / 25.4 * 300
+    assert abs((818 - 83) * scale - face_px) < 0.1
+    assert abs((83 - top) * scale - 3 / 25.4 * 300) < 0.1
+    assert abs(w / h - 402 / 461) < 1e-6
+
+
+def test_crop_by_face_keeps_target_ratio():
+    out = cr.crop_by_face(make_img(), (402, 461), 28, 300, head_top_px=50, chin_px=299, center_x=150)
+    assert abs(out.size[0] / out.size[1] - 402 / 461) < 0.01
+
+
+def test_face_crop_box_rejects_inverted_face():
+    import pytest
+    with pytest.raises(ValueError):
+        cr.face_crop_box((402, 461), 28, 300, head_top_px=300, chin_px=100, center_x=150)

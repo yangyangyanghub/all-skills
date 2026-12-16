@@ -25,3 +25,20 @@ def test_make_idphoto_outputs(tmp_path):
     assert Image.open(result["single"]).size == (413, 531)
     assert Image.open(result["sheet_5inch"]).size == (1050, 1500)
     assert Image.open(result["sheet_6inch"]).size == (1500, 1800)
+
+
+def test_face_spec_requires_chin(tmp_path):
+    import pytest
+    src = str(tmp_path / "src.jpg")
+    make_src(src)
+    with pytest.raises(ValueError):
+        make_idphoto.make_idphoto(src, "zhifazheng", str(tmp_path / "out"), sheets=())
+
+
+def test_face_spec_outputs_target_size(tmp_path):
+    src = str(tmp_path / "src.jpg")
+    make_src(src)
+    result = make_idphoto.make_idphoto(src, "zhifazheng", str(tmp_path / "out"), sheets=(), chin_px=360)
+    im = Image.open(result["single"])
+    assert im.size == (402, 461)
+    assert round(im.info["dpi"][0]) == 300

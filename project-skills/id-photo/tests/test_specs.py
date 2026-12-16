@@ -32,3 +32,12 @@ def test_unknown_spec_raises():
     import pytest
     with pytest.raises(KeyError):
         specs.get_spec("__nope__")
+
+
+def test_zhifazheng_spec():
+    s = specs.get_spec("执法证")
+    assert s["id"] == "zhifazheng"
+    assert s["mm"] == [34, 39]
+    assert s["px"] == [402, 461]
+    assert s["dpi"] == 300
+    assert s["faceMm"] == 28

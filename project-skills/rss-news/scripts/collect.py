@@ -21,6 +21,7 @@ if sys.platform == 'win32':
         pass
 
 import argparse
+import difflib
 import json
 import re
 import time
@@ -183,15 +184,14 @@ def extract_summary(content: str, max_points: int = 5) -> tuple[str, list[str]]:
 
 
 def similarity(s1: str, s2: str) -> float:
-    """计算两个标题的相似度"""
+    """计算两个标题的相似度（字符序列相似度，避免共享字母集被误判）"""
     s1 = re.sub(r"[^\w\u4e00-\u9fff]", "", s1.lower())
     s2 = re.sub(r"[^\w\u4e00-\u9fff]", "", s2.lower())
     
     if not s1 or not s2:
         return 0
     
-    set1, set2 = set(s1), set(s2)
-    return len(set1 & set2) / len(set1 | set2) if set1 | set2 else 0
+    return difflib.SequenceMatcher(None, s1, s2).ratio()
 
 
 def merge_news(news_list: list[dict]) -> list[dict]:
@@ -212,7 +212,7 @@ def merge_news(news_list: list[dict]) -> list[dict]:
         for j, other in enumerate(news_list[i+1:], i+1):
             if j in used:
                 continue
-            if similarity(news["title"], other["title"]) > 0.6:
+            if similarity(news["title"], other["title"]) > 0.85:
                 group.append(other)
                 used.add(j)
         
